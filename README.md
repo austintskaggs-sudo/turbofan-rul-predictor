@@ -51,7 +51,19 @@ The LSTM reads each 30-cycle window as a sequence. It uses the same dropped sens
 python -m turbofan.transformer --epochs 50
 ```
 
-The Transformer encoder uses the LSTM's data steps: the same dropped sensors, a scaler fit on the training file only, a remaining-life cap of 125, 30-cycle windows, and the last window of each test engine. It holds out 20% of the training engines by engine id (seed 42) and stops early when validation RMSE does not improve for 10 epochs, then scores the test set once. Each cycle is projected to 64 numbers, added to a learned position embedding, and passed through 2 encoder layers with 4 attention heads and a feedforward width of 128. Dropout is 0.1. The 30 position vectors are averaged and mapped to one remaining-life estimate. The command prints test RMSE and the NASA score, and writes them to `results/transformer_metrics.json`. It uses a CUDA GPU when PyTorch can see one.
+The Transformer encoder uses the LSTM's data steps: the same dropped sensors, a scaler fit on the training file only, a remaining-life cap of 125, 30-cycle windows, and the last window of each test engine. It holds out 20% of the training engines by engine id (seed 42) and stops early when validation RMSE does not improve for 10 epochs, then scores the test set once. Each cycle is projected to 64 numbers, added to a learned position embedding, and passed through 2 encoder layers with 4 attention heads and a feedforward width of 128. Dropout is 0.1. The 30 position vectors are averaged and mapped to one remaining-life estimate. The command prints test RMSE and the NASA score, and writes them to `results/transformer_metrics.json`. It uses a CUDA GPU when PyTorch can see one. Add `--save-model models/transformer.pt` to keep the best checkpoint for the advisor.
+
+## Advisor
+
+```powershell
+python -m turbofan.advisor
+```
+
+The advisor loads `models/transformer.pt`. If that file is missing, it trains the Transformer for up to 50 epochs, saves the best checkpoint there, and then predicts the remaining life of every FD001 test engine. For each engine it records the predicted remaining life, the true remaining life, the error (predicted minus true), and an adjusted remaining life. Adjusted life subtracts the model's validation RMSE as a safety margin.
+
+An adjusted life of 20 cycles or less is "remove now", 50 cycles or less is "schedule removal", and anything above 50 is "monitor". These thresholds are example values, not real maintenance limits.
+
+For each engine it also lists the three sensors in the last 30 cycles that sit farthest from a healthy baseline. That baseline is the mean of the first 30 cycles of each training engine, after the training-set scaler, and the drift is reported in standard deviations. The command writes `results/advisor_report.json` and `results/engine_predictions.csv`, then prints how many engines fall into each action and the five largest late predictions.
 
 ## Results
 
@@ -69,4 +81,4 @@ The LSTM has lower average error because it reads the 30-cycle sensor history in
 pytest
 ```
 
-The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data.
+The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data. The advisor tests check the action thresholds, the safety margin, the sensor-driver ranking, and the report fields.

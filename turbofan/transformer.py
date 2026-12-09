@@ -92,12 +92,38 @@ def train_and_score(
     device=None,
     engine_limit: int | None = None,
     metrics_path: Path | str = DEFAULT_METRICS_PATH,
+    save_model: Path | str | None = None,
 ) -> dict:
     set_seed(SEED)
     device = resolve_device(device)
     prepared = prepare_fd001(data_dir, engine_limit)
     model = RemainingLifeTransformer(n_features=prepared["n_features"])
-    return fit_early_stopping(model, prepared, epochs, device, metrics_path)
+    result = fit_early_stopping(model, prepared, epochs, device, metrics_path)
+    if save_model is not None:
+        save_checkpoint(
+            model,
+            save_model,
+            prepared["n_features"],
+            result["validation_rmse"],
+            prepared["feature_names"],
+        )
+    return result
+
+
+def save_checkpoint(model, path, n_features: int, validation_rmse: float, feature_names) -> None:
+    """Save the restored best weights, not the weights from the final epoch."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cpu_state = {name: value.detach().cpu() for name, value in model.state_dict().items()}
+    torch.save(
+        {
+            "state_dict": cpu_state,
+            "n_features": n_features,
+            "validation_rmse": float(validation_rmse),
+            "feature_names": list(feature_names),
+        },
+        path,
+    )
 
 
 def main(argv=None) -> None:
@@ -108,10 +134,16 @@ def main(argv=None) -> None:
         required=True,
         help="Maximum epochs. Early stopping may finish sooner.",
     )
+    parser.add_argument(
+        "--save-model",
+        type=Path,
+        default=None,
+        help="Path for the best checkpoint. The advisor loads this file.",
+    )
     args = parser.parse_args(argv)
     if args.epochs < 1:
         parser.error("--epochs must be at least 1")
-    result = train_and_score(epochs=args.epochs)
+    result = train_and_score(epochs=args.epochs, save_model=args.save_model)
     print("FD001 Transformer")
     print("Dropped flat sensors: " + ", ".join(result["dropped_sensors"]))
     print(f"Training windows: {result['n_train_windows']}")

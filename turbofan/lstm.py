@@ -180,6 +180,9 @@ def prepare_fd001(data_dir: Path | str = "data", engine_limit: int | None = None
         "truth": truth,
         "dropped_sensors": dropped,
         "n_features": len(features),
+        "feature_names": features,
+        "scaled_train": train,
+        "unit_ids": unit_ids,
         "train_ids": sorted(train_ids),
         "val_ids": sorted(val_ids),
     }
