@@ -37,10 +37,18 @@ python -m turbofan.baseline
 
 Each window is summarized as the last value, mean, and standard deviation of every kept sensor. XGBoost learns remaining life from those summaries. The printed RMSE uses one prediction per test engine: the final 30-cycle window, compared with `RUL_FD001.txt`. Predictions are clipped to the range 0–125.
 
+## LSTM
+
+```powershell
+python -m turbofan.lstm --epochs 50
+```
+
+The LSTM reads each 30-cycle window as a sequence. It uses the same dropped sensors, training-set scaler, remaining-life cap of 125, and final-window test score as the baseline. Twenty percent of the training engines are held out for early stopping. The command prints test RMSE and the NASA score, and writes them to `results/lstm_metrics.json`. PyTorch is pinned to 2.15.0. The run uses a CUDA GPU when that build can see one, and the CPU otherwise.
+
 ## Tests
 
 ```powershell
 pytest
 ```
 
-The tests use small synthetic engines. They do not download the dataset.
+The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU.
