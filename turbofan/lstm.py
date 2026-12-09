@@ -137,15 +137,8 @@ def write_metrics(path: Path, result: dict) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def train_and_score(
-    epochs: int,
-    data_dir: Path | str = "data",
-    device=None,
-    engine_limit: int | None = None,
-    metrics_path: Path | str = DEFAULT_METRICS_PATH,
-) -> dict:
-    set_seed(SEED)
-    device = resolve_device(device)
+def prepare_fd001(data_dir: Path | str = "data", engine_limit: int | None = None) -> dict:
+    """Build the FD001 windows the sequence models train and score on."""
     train_path, test_path, rul_path = ensure_fd001(data_dir)
     train = load_cmapss_file(train_path)
     test = load_cmapss_file(test_path)
@@ -174,7 +167,32 @@ def train_and_score(
     if not train_mask.any() or not val_mask.any():
         raise ValueError("The engine split left one side of the data empty.")
 
-    model = RemainingLifeLstm(n_features=len(features)).to(device)
+    # One window per test engine: the last 30 cycles, in engine-id order.
+    test_windows, unit_ids = last_windows(test, features, WINDOW_SIZE)
+    if not np.array_equal(unit_ids, np.arange(1, len(truth) + 1)):
+        raise ValueError("Test engine ids do not line up with RUL_FD001.txt")
+    return {
+        "windows": windows,
+        "targets": targets,
+        "train_mask": train_mask,
+        "val_mask": val_mask,
+        "test_windows": test_windows,
+        "truth": truth,
+        "dropped_sensors": dropped,
+        "n_features": len(features),
+        "train_ids": sorted(train_ids),
+        "val_ids": sorted(val_ids),
+    }
+
+
+def fit_early_stopping(model, prepared: dict, epochs: int, device, metrics_path) -> dict:
+    """Train until validation RMSE stalls, restore the best weights, score the test set once."""
+    device = resolve_device(device)
+    model = model.to(device)
+    windows = prepared["windows"]
+    targets = prepared["targets"]
+    train_mask = prepared["train_mask"]
+    val_mask = prepared["val_mask"]
     # MSE trains the network. RMSE, used for stopping and the final score,
     # is the square root of that same average squared error.
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
@@ -211,26 +229,36 @@ def train_and_score(
                 break
 
     model.load_state_dict(best_state)
-    # Score the same way as the baseline: one prediction from each test
-    # engine's last 30-cycle window, clipped to the 0–125 training range.
-    test_windows, unit_ids = last_windows(test, features, WINDOW_SIZE)
-    if not np.array_equal(unit_ids, np.arange(1, len(truth) + 1)):
-        raise ValueError("Test engine ids do not line up with RUL_FD001.txt")
-    predicted = np.clip(predict(model, test_windows, device), 0, RUL_CAP)
+    # Predictions are clipped to the 0–125 training range. The test set is scored once.
+    predicted = np.clip(predict(model, prepared["test_windows"], device), 0, RUL_CAP)
     result = {
-        "rmse": rmse(truth, predicted),
-        "nasa_score": nasa_score(truth, predicted),
+        "rmse": rmse(prepared["truth"], predicted),
+        "nasa_score": nasa_score(prepared["truth"], predicted),
         "validation_rmse": best_rmse,
         "epochs_trained": epochs_trained,
         "best_epoch": best_epoch,
         "device": str(device),
-        "dropped_sensors": dropped,
-        "n_train_windows": int(train_mask.sum()),
-        "train_engines": sorted(train_ids),
-        "val_engines": sorted(val_ids),
+        "dropped_sensors": prepared["dropped_sensors"],
+        "n_train_windows": int(np.asarray(train_mask).sum()),
+        "train_engines": list(prepared["train_ids"]),
+        "val_engines": list(prepared["val_ids"]),
     }
     write_metrics(Path(metrics_path), result)
     return result
+
+
+def train_and_score(
+    epochs: int,
+    data_dir: Path | str = "data",
+    device=None,
+    engine_limit: int | None = None,
+    metrics_path: Path | str = DEFAULT_METRICS_PATH,
+) -> dict:
+    set_seed(SEED)
+    device = resolve_device(device)
+    prepared = prepare_fd001(data_dir, engine_limit)
+    model = RemainingLifeLstm(n_features=prepared["n_features"])
+    return fit_early_stopping(model, prepared, epochs, device, metrics_path)
 
 
 def main(argv=None) -> None:

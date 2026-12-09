@@ -45,6 +45,14 @@ python -m turbofan.lstm --epochs 50
 
 The LSTM reads each 30-cycle window as a sequence. It uses the same dropped sensors, training-set scaler, remaining-life cap of 125, and final-window test score as the baseline. Twenty percent of the training engines are held out for early stopping. The command prints test RMSE and the NASA score, and writes them to `results/lstm_metrics.json`. PyTorch is pinned to 2.15.0. The run uses a CUDA GPU when that build can see one, and the CPU otherwise.
 
+## Transformer
+
+```powershell
+python -m turbofan.transformer --epochs 50
+```
+
+The Transformer encoder uses the LSTM's data steps: the same dropped sensors, a scaler fit on the training file only, a remaining-life cap of 125, 30-cycle windows, and the last window of each test engine. It holds out 20% of the training engines by engine id (seed 42) and stops early when validation RMSE does not improve for 10 epochs, then scores the test set once. Each cycle is projected to 64 numbers, added to a learned position embedding, and passed through 2 encoder layers with 4 attention heads and a feedforward width of 128. Dropout is 0.1. The 30 position vectors are averaged and mapped to one remaining-life estimate. The command prints test RMSE and the NASA score, and writes them to `results/transformer_metrics.json`. It uses a CUDA GPU when PyTorch can see one.
+
 ## Results
 
 | Model | Test RMSE (cycles) | NASA score | Where it ran |
@@ -60,4 +68,4 @@ The LSTM has lower average error because it reads the 30-cycle sensor history in
 pytest
 ```
 
-The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU.
+The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data.
