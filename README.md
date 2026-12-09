@@ -81,9 +81,11 @@ python -m turbofan.explainer --mode import
 
 That writes `results/advisor_explanations.md` and `results/advisor_explanations.json`. By default the notes cover engines marked "remove now" or "schedule removal", plus a short fleet summary. Add `--all` to include every engine. `--mode none` skips the language model and fills the same files from a template.
 
-`--mode api` is optional. It calls Gemini through the `google-genai` package, reads the key from `GEMINI_API_KEY`, and uses `gemini-4-neon` unless you pass `--model`. A run costs a small amount. The key stays in the environment and is not written to disk or into the log.
+The model does not type remaining-life numbers or sensor names. Its explanation uses placeholders such as `{engine_id}`, `{action}`, `{predicted_rul}`, `{adjusted_rul}`, `{margin}`, `{driver_1}`, and `{driver_1_drift}` through `{driver_3_drift}`. The program fills those in and rounds them to one decimal, then adds the line that the thresholds are example values. The prompt leaves out true remaining life and the raw error, since a planner at decision time would not have them.
 
-Every note, including an imported or API note, goes through a validator before it is saved. The validator rejects a note whose action differs from the advisor, whose text contains a number that is not within 0.1 of a value in the engine data, or that names a sensor outside that engine's three drivers. A rejected note is replaced by the template and the reason is logged, so the file cannot quietly change a remaining-life number or invent a sensor. Each saved note says whether the wording came from the language model or the template. The action thresholds mentioned in the notes are the advisor's example values, not real maintenance limits.
+`--mode api` is optional. It calls Gemini through the `google-genai` package, reads the key from `GEMINI_API_KEY`, and uses `gemini-4-neon` unless you pass `--model`. A run costs a small amount. The key stays in the environment and is not written to disk or into the log. The API prompt does not tell the model to write a file; it returns the JSON directly.
+
+Every note goes through a validator before it is saved. The validator rejects an action that differs from the advisor, an unknown placeholder, any digit in the raw explanation, a sensor name typed in any spelling or spacing, and more than three sentences. One bad note is replaced by the template and the reason is logged, and the other notes are kept. If the whole reply cannot be parsed, or the API response is empty, every note falls back to the template and the output files are still written. Each saved note says whether the wording came from the language model or the template.
 
 ## Results
 

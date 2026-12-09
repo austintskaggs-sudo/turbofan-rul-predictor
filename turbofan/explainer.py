@@ -18,8 +18,29 @@ DEFAULT_MARKDOWN_PATH = Path("results") / "advisor_explanations.md"
 DEFAULT_JSON_PATH = Path("results") / "advisor_explanations.json"
 DEFAULT_MODEL = "gemini-4-neon"
 ACTIONABLE = ("remove now", "schedule removal")
-SENSOR_PATTERN = re.compile(r"sensor_\d+")
-NUMBER_PATTERN = re.compile(r"-?\d+(?:\.\d+)?")
+PLACEHOLDERS = (
+    "engine_id",
+    "action",
+    "predicted_rul",
+    "adjusted_rul",
+    "margin",
+    "driver_1",
+    "driver_1_drift",
+    "driver_2",
+    "driver_2_drift",
+    "driver_3",
+    "driver_3_drift",
+)
+PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
+SENSOR_WRITTEN_PATTERN = re.compile(r"sensor[\s_\-]*\d+", re.IGNORECASE)
+FENCE_PATTERN = re.compile(r"^```(?:json)?\s*\n(.*)\n```\s*$", re.DOTALL | re.IGNORECASE)
+TEMPLATE_EXPLANATION = (
+    "Engine {engine_id} is marked {action}, with predicted remaining life "
+    "{predicted_rul} cycles and adjusted remaining life {adjusted_rul} cycles "
+    "after a safety margin of {margin} cycles. "
+    "The sensor drifts are {driver_1} at {driver_1_drift}, {driver_2} at "
+    "{driver_2_drift}, and {driver_3} at {driver_3_drift} standard deviations."
+)
 REPLY_SCHEMA = {
     "type": "OBJECT",
     "required": ["notes"],
@@ -70,72 +91,69 @@ def select_engines(engines, include_all: bool) -> list[dict]:
     return [engine for engine in engines if engine["action"] in ACTIONABLE]
 
 
-def show_number(number) -> str:
-    text = f"{float(number):.4f}".rstrip("0").rstrip(".")
-    return text if text not in ("", "-") else "0"
+def round_1(number) -> str:
+    return f"{float(number):.1f}"
 
 
-def allowed_numbers(engine, safety_margin: float) -> list[float]:
-    values = [
-        engine["engine_id"],
-        engine["predicted_rul"],
-        engine["true_rul"],
-        engine["error"],
-        engine["adjusted_rul"],
-        safety_margin,
-        *ACTION_CONFIG.values(),
-    ]
-    values.extend(item["drift_std"] for item in engine["drivers"])
-    return [float(value) for value in values]
+def sentence_count(text: str) -> int:
+    return len([piece for piece in re.split(r"[.!?]+", text.strip()) if piece.strip()])
 
 
-def numbers_in_text(text: str) -> list[float]:
-    stripped = SENSOR_PATTERN.sub(" ", text)
-    return [float(match) for match in NUMBER_PATTERN.findall(stripped)]
+def placeholder_values(engine, safety_margin: float) -> dict[str, str]:
+    drivers = list(engine["drivers"][:3])
+    while len(drivers) < 3:
+        drivers.append({"sensor": "none", "drift_std": 0.0})
+    values = {
+        "engine_id": str(engine["engine_id"]),
+        "action": str(engine["action"]),
+        "predicted_rul": round_1(engine["predicted_rul"]),
+        "adjusted_rul": round_1(engine["adjusted_rul"]),
+        "margin": round_1(safety_margin),
+    }
+    for index, driver in enumerate(drivers, start=1):
+        values[f"driver_{index}"] = str(driver["sensor"])
+        values[f"driver_{index}_drift"] = round_1(driver["drift_std"])
+    return values
 
 
-def close_to_input(number: float, allowed: list[float]) -> bool:
-    return any(abs(number - value) <= 0.1 for value in allowed)
+def fill_placeholders(text: str, engine, safety_margin: float) -> str:
+    values = placeholder_values(engine, safety_margin)
+
+    def replace(match):
+        return values.get(match.group(1), match.group(0))
+
+    return PLACEHOLDER_PATTERN.sub(replace, text)
 
 
-def validate_note(engine, note, safety_margin: float) -> str | None:
-    """Return a rejection reason, or None when the note keeps the advisor's values."""
+def finish_explanation(text: str, source: str) -> str:
+    who = "the LLM" if source == "llm" else "the template"
+    return (
+        text.rstrip()
+        + " The action thresholds are example values, not real maintenance limits."
+        + f" This note came from {who}."
+    )
+
+
+def validate_note(engine, note) -> str | None:
+    """Return a rejection reason, or None when the raw explanation is safe to fill in."""
     if note.get("action") != engine["action"]:
         return f"action is {note.get('action')}, advisor says {engine['action']}"
-    if int(note.get("engine_id")) != int(engine["engine_id"]):
-        return f"engine_id is {note.get('engine_id')}, advisor says {engine['engine_id']}"
-    for field in ("predicted_rul", "adjusted_rul"):
-        if not close_to_input(float(note[field]), [float(engine[field])]):
-            return f"{field} {note[field]} does not match the advisor value {engine[field]}"
-
-    allowed_sensors = {item["sensor"] for item in engine["drivers"]}
-    named = set(SENSOR_PATTERN.findall(note.get("explanation", "")))
-    named.update(item.get("sensor", "") for item in note.get("drivers", []))
-    named.discard("")
-    unknown = sorted(named - allowed_sensors)
+    explanation = note.get("explanation")
+    if not isinstance(explanation, str):
+        return "note is missing an explanation"
+    names = PLACEHOLDER_PATTERN.findall(explanation)
+    unknown = [name for name in names if name not in PLACEHOLDERS]
     if unknown:
-        return f"{unknown[0]} is not one of this engine's drivers"
-
-    allowed = allowed_numbers(engine, safety_margin)
-    for number in numbers_in_text(note.get("explanation", "")):
-        if not close_to_input(number, allowed):
-            return f"number {show_number(number)} does not match an input value"
+        return f"unknown placeholder {{{unknown[0]}}}"
+    without_placeholders = PLACEHOLDER_PATTERN.sub(" ", explanation)
+    sensor = SENSOR_WRITTEN_PATTERN.search(without_placeholders)
+    if sensor:
+        return f"explanation names a sensor directly: {sensor.group(0)}"
+    if re.search(r"\d", without_placeholders):
+        return "explanation contains a digit"
+    if sentence_count(explanation) > 3:
+        return "explanation has more than 3 sentences"
     return None
-
-
-def template_explanation(engine, safety_margin: float) -> str:
-    drifts = ", ".join(
-        f"{item['sensor']} at {show_number(item['drift_std'])}" for item in engine["drivers"]
-    )
-    return (
-        f"Engine {engine['engine_id']} is marked {engine['action']}, with predicted "
-        f"remaining life {show_number(engine['predicted_rul'])} cycles and adjusted "
-        f"remaining life {show_number(engine['adjusted_rul'])} cycles after a safety "
-        f"margin of {show_number(safety_margin)} cycles. "
-        f"The sensor drifts are {drifts} standard deviations, and the action thresholds "
-        f"are example values, not real maintenance limits. "
-        f"This note came from the template."
-    )
 
 
 def publish(engine, explanation: str, source: str, safety_margin: float) -> dict:
@@ -152,16 +170,18 @@ def publish(engine, explanation: str, source: str, safety_margin: float) -> dict
 
 
 def template_note(engine, safety_margin: float) -> dict:
-    return publish(engine, template_explanation(engine, safety_margin), "template", safety_margin)
+    filled = fill_placeholders(TEMPLATE_EXPLANATION, engine, safety_margin)
+    return publish(engine, finish_explanation(filled, "template"), "template", safety_margin)
 
 
 def resolve_note(engine, candidate, safety_margin: float) -> dict:
-    reason = validate_note(engine, candidate, safety_margin)
+    if not isinstance(candidate, dict):
+        logger.warning("Rejected note for engine %s: note is not an object", engine["engine_id"])
+        return template_note(engine, safety_margin)
+    reason = validate_note(engine, candidate)
     if reason is None:
-        explanation = candidate["explanation"]
-        if "This note came from the LLM." not in explanation:
-            explanation = explanation.rstrip() + " This note came from the LLM."
-        return publish(engine, explanation, "llm", safety_margin)
+        filled = fill_placeholders(candidate["explanation"], engine, safety_margin)
+        return publish(engine, finish_explanation(filled, "llm"), "llm", safety_margin)
     logger.warning("Rejected note for engine %s: %s", engine["engine_id"], reason)
     return template_note(engine, safety_margin)
 
@@ -170,9 +190,8 @@ def fleet_summary(engines) -> str:
     counts = {action: 0 for action in ("remove now", "schedule removal", "monitor")}
     for engine in engines:
         counts[engine["action"]] = counts.get(engine["action"], 0) + 1
-    total = len(engines)
     return (
-        f"The fleet has {total} engines: {counts['remove now']} remove now, "
+        f"The fleet has {len(engines)} engines: {counts['remove now']} remove now, "
         f"{counts['schedule removal']} schedule removal, and {counts['monitor']} monitor."
     )
 
@@ -181,16 +200,16 @@ def render_markdown(summary: str, notes: list[dict]) -> str:
     lines = ["# Maintenance notes", "", summary, ""]
     for note in notes:
         drifts = ", ".join(
-            f"{item['sensor']} at {show_number(item['drift_std'])}" for item in note["drivers"]
+            f"{item['sensor']} at {round_1(item['drift_std'])}" for item in note["drivers"]
         )
         lines.extend(
             [
                 f"## Engine {note['engine_id']}",
                 "",
                 f"- Action: {note['action']}",
-                f"- Predicted RUL: {show_number(note['predicted_rul'])} cycles",
-                f"- Adjusted RUL: {show_number(note['adjusted_rul'])} cycles",
-                f"- Safety margin: {show_number(note['safety_margin'])} cycles",
+                f"- Predicted RUL: {round_1(note['predicted_rul'])} cycles",
+                f"- Adjusted RUL: {round_1(note['adjusted_rul'])} cycles",
+                f"- Safety margin: {round_1(note['safety_margin'])} cycles",
                 f"- Drivers: {drifts} standard deviations",
                 f"- Source: {note['source']}",
                 "",
@@ -214,8 +233,44 @@ def write_explanations(document: dict, markdown_path, json_path) -> dict:
     return document
 
 
+def strip_fences(text: str) -> str:
+    stripped = text.strip()
+    match = FENCE_PATTERN.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return stripped
+
+
+def parse_reply_text(text) -> tuple[dict | None, str | None]:
+    if text is None or not str(text).strip():
+        return None, "The reply was empty."
+    try:
+        parsed = json.loads(strip_fences(str(text)))
+    except json.JSONDecodeError:
+        return None, "The reply could not be parsed as JSON."
+    if isinstance(parsed, list):
+        return {"notes": parsed, "agent": None, "model": None}, None
+    if isinstance(parsed, dict) and isinstance(parsed.get("notes"), list):
+        return parsed, None
+    return None, "The reply JSON does not contain a notes list."
+
+
 def notes_from_candidates(engines, candidates, safety_margin: float) -> list[dict]:
-    by_id = {int(note["engine_id"]): note for note in candidates}
+    selected_ids = {int(engine["engine_id"]) for engine in engines}
+    by_id = {}
+    for note in candidates:
+        if not isinstance(note, dict) or "engine_id" not in note:
+            logger.warning("Skipped a malformed note")
+            continue
+        try:
+            engine_id = int(note["engine_id"])
+        except (TypeError, ValueError):
+            logger.warning("Skipped a malformed note")
+            continue
+        if engine_id not in selected_ids:
+            logger.warning("Extra engine %s is not in this report", engine_id)
+            continue
+        by_id.setdefault(engine_id, note)
     notes = []
     for engine in engines:
         candidate = by_id.get(int(engine["engine_id"]))
@@ -227,34 +282,74 @@ def notes_from_candidates(engines, candidates, safety_margin: float) -> list[dic
     return notes
 
 
+def document_for(report, notes, mode: str, agent, model) -> dict:
+    return {
+        "fleet_summary": fleet_summary(report["engines"]),
+        "mode": mode,
+        "agent": agent,
+        "model": model,
+        "notes": notes,
+    }
+
+
+def explanations_from_text(report, text, include_all: bool, mode: str, agent=None, model=None) -> dict:
+    selected = select_engines(report["engines"], include_all)
+    margin = float(report["validation_rmse"])
+    parsed, error = parse_reply_text(text)
+    if error is not None:
+        print(f"Could not parse the reply: {error} Using template notes for every engine.")
+        notes = [template_note(engine, margin) for engine in selected]
+        if mode == "import":
+            agent = None
+            model = None
+    else:
+        notes = notes_from_candidates(selected, parsed.get("notes", []), margin)
+        if isinstance(parsed, dict):
+            agent = parsed.get("agent", agent)
+            model = parsed.get("model", model)
+    return document_for(report, notes, mode, agent, model)
+
+
 def run_template(report_path, markdown_path, json_path, include_all: bool = False) -> dict:
     report = load_report(report_path)
     selected = select_engines(report["engines"], include_all)
     margin = float(report["validation_rmse"])
     notes = []
     for engine in selected:
-        note = template_note(engine, margin)
-        reason = validate_note(engine, note, margin)
+        candidate = {"action": engine["action"], "explanation": TEMPLATE_EXPLANATION}
+        reason = validate_note(engine, candidate)
         if reason is not None:
             logger.warning("Rejected note for engine %s: %s", engine["engine_id"], reason)
-        notes.append(note)
-    document = {
-        "fleet_summary": fleet_summary(report["engines"]),
-        "mode": "none",
-        "agent": None,
-        "model": None,
-        "notes": notes,
+        notes.append(template_note(engine, margin))
+    return write_explanations(document_for(report, notes, "none", None, None), markdown_path, json_path)
+
+
+def public_engine(engine, safety_margin: float) -> dict:
+    return {
+        "engine_id": engine["engine_id"],
+        "action": engine["action"],
+        "predicted_rul": round(float(engine["predicted_rul"]), 1),
+        "adjusted_rul": round(float(engine["adjusted_rul"]), 1),
+        "margin": round(float(safety_margin), 1),
+        "drivers": [
+            {
+                "sensor": item["sensor"],
+                "drift_std": round(float(item["drift_std"]), 1),
+            }
+            for item in engine["drivers"][:3]
+        ],
     }
-    return write_explanations(document, markdown_path, json_path)
 
 
-def build_prompt(report: dict, include_all: bool) -> str:
+def build_prompt(report: dict, include_all: bool, for_api: bool = False) -> str:
     selected = select_engines(report["engines"], include_all)
     margin = float(report["validation_rmse"])
     engine_data = {
-        "safety_margin": margin,
-        "example_thresholds": ACTION_CONFIG,
-        "engines": selected,
+        "safety_margin": round(margin, 1),
+        "example_thresholds": {
+            name: round(float(limit), 1) for name, limit in ACTION_CONFIG.items()
+        },
+        "engines": [public_engine(engine, margin) for engine in selected],
     }
     example = {
         "agent": "name of the coding agent or chat app",
@@ -265,65 +360,56 @@ def build_prompt(report: dict, include_all: bool) -> str:
                 "action": "remove now",
                 "predicted_rul": 0.0,
                 "adjusted_rul": 0.0,
-                "drivers": [{"sensor": "sensor_0", "drift_std": 0.0}],
+                "drivers": [{"sensor": "filled by the program", "drift_std": 0.0}],
                 "explanation": (
-                    "Three sentences or fewer. Repeat only the values from the engine data. "
-                    "Say the thresholds are example values."
+                    "Engine {engine_id} is marked {action}. "
+                    "Predicted remaining life is {predicted_rul} cycles and adjusted "
+                    "remaining life is {adjusted_rul} cycles after a safety margin of {margin} cycles. "
+                    "The largest drifts are {driver_1} at {driver_1_drift}, {driver_2} at "
+                    "{driver_2_drift}, and {driver_3} at {driver_3_drift} standard deviations."
                 ),
             }
         ],
     }
-    return "\n".join(
-        [
-            "# Maintenance note request",
-            "",
-            "Write a plain-English maintenance note for each engine below.",
-            "You must use only the given values. Do not invent a remaining-life number, an action, or a sensor.",
-            "Each explanation is 3 sentences or fewer and says the thresholds are example values.",
-            "The thresholds are example values, not real maintenance limits.",
-            "Copy predicted_rul, adjusted_rul, action, and the drivers from that engine's data.",
-            "The safety margin is the validation RMSE already subtracted to make adjusted_rul.",
-            "",
-            "Write the reply to results/llm_reply.json.",
-            "The example below shows the JSON shape only. Do not copy its numbers.",
-            "",
-            "```json",
-            json.dumps(example, indent=2),
-            "```",
-            "",
-            "Engine data:",
-            "",
-            "```json",
-            json.dumps(engine_data, indent=2),
-            "```",
-            "",
-        ]
-    )
+    lines = [
+        "# Maintenance note request",
+        "",
+        "Write a plain-English maintenance note for each engine.",
+        "The explanation must use placeholders instead of numbers or sensor names.",
+        "Allowed placeholders are {engine_id}, {action}, {predicted_rul}, {adjusted_rul}, {margin}, "
+        "{driver_1}, {driver_1_drift}, {driver_2}, {driver_2_drift}, {driver_3}, and {driver_3_drift}.",
+        "Do not type a digit. Do not type a sensor name in any spelling, such as sensor 11 or SENSOR11.",
+        "Use at most 3 sentences. Do not write the thresholds sentence; the program adds it.",
+        "The example below shows the JSON shape and a placeholder explanation. Do not copy its zeros.",
+        "",
+        "```json",
+        json.dumps(example, indent=2),
+        "```",
+        "",
+        "Engine data, with every value rounded to 1 decimal:",
+        "",
+        "```json",
+        json.dumps(engine_data, indent=2),
+        "```",
+        "",
+    ]
+    if not for_api:
+        lines[8:8] = ["Write the reply to results/llm_reply.json.", ""]
+    return "\n".join(lines)
 
 
 def export_prompt(report_path, prompt_path, include_all: bool = False) -> Path:
     report = load_report(report_path)
     prompt_path = Path(prompt_path)
     prompt_path.parent.mkdir(parents=True, exist_ok=True)
-    prompt_path.write_text(build_prompt(report, include_all), encoding="utf-8")
+    prompt_path.write_text(build_prompt(report, include_all, for_api=False), encoding="utf-8")
     return prompt_path
 
 
 def import_reply(report_path, reply_path, markdown_path, json_path, include_all: bool = False) -> dict:
     report = load_report(report_path)
-    reply = json.loads(Path(reply_path).read_text(encoding="utf-8"))
-    notes_in = reply["notes"] if isinstance(reply, dict) else reply
-    agent = reply.get("agent") if isinstance(reply, dict) else None
-    model = reply.get("model") if isinstance(reply, dict) else None
-    selected = select_engines(report["engines"], include_all)
-    margin = float(report["validation_rmse"])
-    document = {
-        "fleet_summary": fleet_summary(report["engines"]),
-        "mode": "import",
-        "agent": agent,
-        "model": model,
-        "notes": notes_from_candidates(selected, notes_in, margin),
-    }
+    text = Path(reply_path).read_text(encoding="utf-8")
+    document = explanations_from_text(report, text, include_all, "import")
     return write_explanations(document, markdown_path, json_path)
 
 
@@ -358,18 +444,11 @@ def run_api(
         client = genai.Client(api_key=api_key)
     response = client.models.generate_content(
         model=model,
-        contents=build_prompt(report, include_all),
+        contents=build_prompt(report, include_all, for_api=True),
         config=gemini_config(),
     )
-    reply = json.loads(response.text)
-    margin = float(report["validation_rmse"])
-    document = {
-        "fleet_summary": fleet_summary(report["engines"]),
-        "mode": "api",
-        "agent": "Gemini",
-        "model": model,
-        "notes": notes_from_candidates(selected, reply["notes"], margin),
-    }
+    text = getattr(response, "text", None)
+    document = explanations_from_text(report, text, include_all, "api", agent="Gemini", model=model)
     return write_explanations(document, markdown_path, json_path)
 
 
