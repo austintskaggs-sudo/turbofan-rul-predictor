@@ -45,6 +45,15 @@ python -m turbofan.lstm --epochs 50
 
 The LSTM reads each 30-cycle window as a sequence. It uses the same dropped sensors, training-set scaler, remaining-life cap of 125, and final-window test score as the baseline. Twenty percent of the training engines are held out for early stopping. The command prints test RMSE and the NASA score, and writes them to `results/lstm_metrics.json`. PyTorch is pinned to 2.15.0. The run uses a CUDA GPU when that build can see one, and the CPU otherwise.
 
+## Results
+
+| Model | Test RMSE (cycles) | NASA score | Where it ran |
+| --- | ---: | ---: | --- |
+| XGBoost baseline | 16.76 | 538.65 | Local CPU |
+| LSTM | 15.48 | 548.01 | Colab T4 GPU (early stop at epoch 38, best epoch 28, validation RMSE 14.16) |
+
+The LSTM has lower average error because it reads the 30-cycle sensor history in order. Its NASA score is slightly higher, which means a little more late prediction. GPU runs can vary slightly from run to run.
+
 ## Tests
 
 ```powershell
