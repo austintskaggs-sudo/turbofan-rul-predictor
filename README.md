@@ -18,7 +18,7 @@ pip install -r requirements.txt
 python -m turbofan.download
 ```
 
-If `CMAPSSData.zip` is already in the project folder, the script extracts `train_FD001.txt`, `test_FD001.txt`, and `RUL_FD001.txt` into `data/`. Otherwise it downloads the NASA turbofan degradation archive and extracts those three files. Data files and the zip stay out of git.
+If `CMAPSSData.zip` is already in the project folder, the script extracts `train_FD001.txt`, `test_FD001.txt`, and `RUL_FD001.txt` into `data/`. Otherwise it downloads the legacy NASA archive, and uses the Zenodo copy if that link fails. A flat zip and a zip nested inside another zip both work. Data files and the zip stay out of git.
 
 ## Preprocessing
 
