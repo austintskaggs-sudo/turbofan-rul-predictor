@@ -4,6 +4,7 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from turbofan.advisor import (
     ACTION_CONFIG,
@@ -116,4 +117,24 @@ def test_checkpoint_roundtrip_keeps_validation_rmse_and_feature_names(tmp_path):
     assert loaded["feature_names"] == ["sensor_2", "sensor_3"]
     with pytest.raises(ValueError, match="feature names"):
         load_checkpoint(path, expected_features=["sensor_2", "sensor_4"])
+
+
+def test_old_checkpoint_without_feature_names_asks_for_a_retrain(tmp_path):
+    path = tmp_path / "old.pt"
+    model = RemainingLifeTransformer(2)
+    torch.save(
+        {
+            "state_dict": {name: value.detach().cpu() for name, value in model.state_dict().items()},
+            "n_features": 2,
+            "validation_rmse": 13.16,
+        },
+        path,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="This checkpoint was saved before feature names were stored. "
+        "Delete models/transformer.pt and rerun to retrain.",
+    ):
+        load_checkpoint(path)
 

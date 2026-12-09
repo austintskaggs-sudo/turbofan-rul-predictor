@@ -148,6 +148,11 @@ def format_summary(report: dict) -> str:
 
 def load_checkpoint(path, expected_features=None) -> dict:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if "feature_names" not in checkpoint:
+        raise ValueError(
+            "This checkpoint was saved before feature names were stored. "
+            "Delete models/transformer.pt and rerun to retrain."
+        )
     saved_features = list(checkpoint["feature_names"])
     if expected_features is not None and saved_features != list(expected_features):
         raise ValueError(
@@ -157,10 +162,15 @@ def load_checkpoint(path, expected_features=None) -> dict:
     return checkpoint
 
 
-def ensure_checkpoint(model_path, epochs: int = 50, expected_features=None) -> dict:
+def ensure_checkpoint(
+    model_path,
+    epochs: int = 50,
+    expected_features=None,
+    data_dir: Path | str = "data",
+) -> dict:
     model_path = Path(model_path)
     if not model_path.exists():
-        train_and_score(epochs=epochs, save_model=model_path)
+        train_and_score(epochs=epochs, data_dir=data_dir, save_model=model_path)
     return load_checkpoint(model_path, expected_features=expected_features)
 
 
@@ -176,6 +186,7 @@ def run_advisor(
         model_path,
         epochs,
         expected_features=prepared["feature_names"],
+        data_dir=data_dir,
     )
     model = RemainingLifeTransformer(n_features=checkpoint["n_features"])
     model.load_state_dict(checkpoint["state_dict"])
