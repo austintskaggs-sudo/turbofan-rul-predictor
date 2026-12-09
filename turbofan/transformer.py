@@ -100,11 +100,17 @@ def train_and_score(
     model = RemainingLifeTransformer(n_features=prepared["n_features"])
     result = fit_early_stopping(model, prepared, epochs, device, metrics_path)
     if save_model is not None:
-        save_checkpoint(model, save_model, prepared["n_features"], result["validation_rmse"])
+        save_checkpoint(
+            model,
+            save_model,
+            prepared["n_features"],
+            result["validation_rmse"],
+            prepared["feature_names"],
+        )
     return result
 
 
-def save_checkpoint(model, path, n_features: int, validation_rmse: float) -> None:
+def save_checkpoint(model, path, n_features: int, validation_rmse: float, feature_names) -> None:
     """Save the restored best weights, not the weights from the final epoch."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,6 +120,7 @@ def save_checkpoint(model, path, n_features: int, validation_rmse: float) -> Non
             "state_dict": cpu_state,
             "n_features": n_features,
             "validation_rmse": float(validation_rmse),
+            "feature_names": list(feature_names),
         },
         path,
     )

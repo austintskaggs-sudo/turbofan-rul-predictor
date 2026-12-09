@@ -146,15 +146,22 @@ def format_summary(report: dict) -> str:
     return "\n".join(lines)
 
 
-def load_checkpoint(path) -> dict:
-    return torch.load(path, map_location="cpu", weights_only=False)
+def load_checkpoint(path, expected_features=None) -> dict:
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    saved_features = list(checkpoint["feature_names"])
+    if expected_features is not None and saved_features != list(expected_features):
+        raise ValueError(
+            "Saved Transformer feature names do not match this dataset: "
+            f"{saved_features} != {list(expected_features)}"
+        )
+    return checkpoint
 
 
-def ensure_checkpoint(model_path, epochs: int = 50) -> dict:
+def ensure_checkpoint(model_path, epochs: int = 50, expected_features=None) -> dict:
     model_path = Path(model_path)
     if not model_path.exists():
         train_and_score(epochs=epochs, save_model=model_path)
-    return load_checkpoint(model_path)
+    return load_checkpoint(model_path, expected_features=expected_features)
 
 
 def run_advisor(
@@ -165,12 +172,15 @@ def run_advisor(
     csv_path=DEFAULT_CSV_PATH,
 ) -> dict:
     prepared = prepare_fd001(data_dir)
-    checkpoint = ensure_checkpoint(model_path, epochs)
-    if checkpoint["n_features"] != prepared["n_features"]:
-        raise ValueError("Saved Transformer does not match the FD001 sensor set.")
+    checkpoint = ensure_checkpoint(
+        model_path,
+        epochs,
+        expected_features=prepared["feature_names"],
+    )
     model = RemainingLifeTransformer(n_features=checkpoint["n_features"])
     model.load_state_dict(checkpoint["state_dict"])
     device = resolve_device(None)
+    model = model.to(device)
     predicted = np.clip(predict(model, prepared["test_windows"], device), 0, RUL_CAP)
     baseline = healthy_baseline(prepared["scaled_train"], prepared["feature_names"])
     records = build_engine_records(

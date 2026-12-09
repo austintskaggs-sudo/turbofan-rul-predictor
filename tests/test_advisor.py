@@ -10,9 +10,11 @@ from turbofan.advisor import (
     adjusted_rul,
     assign_action,
     healthy_baseline,
+    load_checkpoint,
     sensor_drivers,
     write_outputs,
 )
+from turbofan.transformer import RemainingLifeTransformer, save_checkpoint
 
 
 def test_action_thresholds_follow_the_config():
@@ -96,3 +98,22 @@ def test_output_files_include_the_engine_fields(tmp_path):
         "drivers",
     ]
     assert rows[0]["engine_id"] == "1"
+
+
+def test_checkpoint_roundtrip_keeps_validation_rmse_and_feature_names(tmp_path):
+    path = tmp_path / "tiny.pt"
+    save_checkpoint(
+        RemainingLifeTransformer(2),
+        path,
+        n_features=2,
+        validation_rmse=13.16,
+        feature_names=["sensor_2", "sensor_3"],
+    )
+
+    loaded = load_checkpoint(path)
+
+    assert loaded["validation_rmse"] == pytest.approx(13.16)
+    assert loaded["feature_names"] == ["sensor_2", "sensor_3"]
+    with pytest.raises(ValueError, match="feature names"):
+        load_checkpoint(path, expected_features=["sensor_2", "sensor_4"])
+
