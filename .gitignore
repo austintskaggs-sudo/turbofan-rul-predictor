@@ -5,6 +5,9 @@ data/
 # Training outputs
 results/
 
+# Saved model checkpoints
+models/
+
 # Python
 __pycache__/
 *.py[cod]
