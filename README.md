@@ -59,8 +59,9 @@ The Transformer encoder uses the LSTM's data steps: the same dropped sensors, a 
 | --- | ---: | ---: | --- |
 | XGBoost baseline | 16.76 | 538.65 | Local CPU |
 | LSTM | 15.48 | 548.01 | Colab T4 GPU (early stop at epoch 38, best epoch 28, validation RMSE 14.16) |
+| Transformer | 14.00 | 290.74 | Colab T4 GPU (early stop at epoch 23, best epoch 13, validation RMSE 13.16) |
 
-The LSTM has lower average error because it reads the 30-cycle sensor history in order. Its NASA score is slightly higher, which means a little more late prediction. GPU runs can vary slightly from run to run.
+The LSTM has lower average error because it reads the 30-cycle sensor history in order. Its NASA score is slightly higher, which means a little more late prediction. GPU runs can vary slightly from run to run. The Transformer had the lowest error and about half the NASA score of the other models, which means fewer large late predictions in this run.
 
 ## Tests
 
