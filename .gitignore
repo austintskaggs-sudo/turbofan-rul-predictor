@@ -1,0 +1,17 @@
+# Dataset archives and extracted files
+data/
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets
+.env
+.env.*
+*.pem
+credentials.json
+secrets.json

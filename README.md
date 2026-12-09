@@ -1,5 +1,46 @@
 # Turbofan RUL Predictor
 
-Predict the remaining useful life of turbofan engines from NASA's C-MAPSS sensor data.
+Predict the remaining useful life of turbofan engines from NASA's C-MAPSS sensor data. This project trains an XGBoost baseline on the FD001 subset: 100 engines, one sea-level operating condition, and one fault mode (HPC degradation).
 
-This repository starts with the FD001 subset. Model code, data download, and evaluation live on a feature branch.
+Each training engine is run until failure. Each test engine stops some time before failure. The model estimates how many cycles that test engine has left. Predictions are scored with RMSE and the asymmetric NASA PHM 2008 score, where predicting failure too late costs more than predicting it too early.
+
+## Setup
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+## Data
+
+```powershell
+python -m turbofan.download
+```
+
+If `CMAPSSData.zip` is already in the project folder, the script extracts `train_FD001.txt`, `test_FD001.txt`, and `RUL_FD001.txt` into `data/`. Otherwise it downloads the NASA turbofan degradation archive and extracts those three files. Data files and the zip stay out of git.
+
+## Preprocessing
+
+The training pipeline in `turbofan/preprocess.py`:
+
+1. Drops sensors whose training values never change. On FD001 those are sensors 1, 5, 10, 16, 18, and 19.
+2. Standardizes the remaining sensors with the training-set mean and standard deviation.
+3. Labels every training cycle with cycles left until that engine's last cycle, capped at 125.
+4. Builds sliding windows of 30 cycles. A window never crosses from one engine into the next.
+
+## Baseline
+
+```powershell
+python -m turbofan.baseline
+```
+
+Each window is summarized as the last value, mean, and standard deviation of every kept sensor. XGBoost learns remaining life from those summaries. The printed RMSE uses one prediction per test engine: the final 30-cycle window, compared with `RUL_FD001.txt`. Predictions are clipped to the range 0–125.
+
+## Tests
+
+```powershell
+pytest
+```
+
+The tests use small synthetic engines. They do not download the dataset.
