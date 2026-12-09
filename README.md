@@ -65,6 +65,26 @@ An adjusted life of 20 cycles or less is "remove now", 50 cycles or less is "sch
 
 For each engine it also lists the three sensors in the last 30 cycles that sit farthest from a healthy baseline. That baseline is the mean of the first 30 cycles of each training engine, after the training-set scaler, and the drift is reported in standard deviations. The command writes `results/advisor_report.json` and `results/engine_predictions.csv`, then prints how many engines fall into each action and the five largest late predictions.
 
+## LLM explainer
+
+The recommended path does not call an API. Export a prompt, let a coding agent write the reply, then import it.
+
+```powershell
+python -m turbofan.explainer --mode export
+```
+
+Open `results/llm_prompt.md` in Antigravity, Grok Build, Claude Code, or a chat app. Ask it to write `results/llm_reply.json` using only the values in that file.
+
+```powershell
+python -m turbofan.explainer --mode import
+```
+
+That writes `results/advisor_explanations.md` and `results/advisor_explanations.json`. By default the notes cover engines marked "remove now" or "schedule removal", plus a short fleet summary. Add `--all` to include every engine. `--mode none` skips the language model and fills the same files from a template.
+
+`--mode api` is optional. It calls Gemini through the `google-genai` package, reads the key from `GEMINI_API_KEY`, and uses `gemini-4-neon` unless you pass `--model`. A run costs a small amount. The key stays in the environment and is not written to disk or into the log.
+
+Every note, including an imported or API note, goes through a validator before it is saved. The validator rejects a note whose action differs from the advisor, whose text contains a number that is not within 0.1 of a value in the engine data, or that names a sensor outside that engine's three drivers. A rejected note is replaced by the template and the reason is logged, so the file cannot quietly change a remaining-life number or invent a sensor. Each saved note says whether the wording came from the language model or the template. The action thresholds mentioned in the notes are the advisor's example values, not real maintenance limits.
+
 ## Results
 
 | Model | Test RMSE (cycles) | NASA score | Where it ran |
@@ -81,4 +101,4 @@ The LSTM has lower average error because it reads the 30-cycle sensor history in
 pytest
 ```
 
-The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data. The advisor tests check the action thresholds, the safety margin, the sensor-driver ranking, and the report fields.
+The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data. The advisor tests check the action thresholds, the safety margin, the sensor-driver ranking, and the report fields. The explainer tests use a template and a mocked Gemini client, and they never call the network.

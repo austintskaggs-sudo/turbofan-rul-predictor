@@ -3,5 +3,6 @@ pandas==3.1.2
 scikit-learn==1.9.1
 xgboost==3.2.0
 torch==2.15.0
+google-genai==3.8.0
 pytest==9.2.0
 requests==2.34.2
