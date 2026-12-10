@@ -516,6 +516,44 @@ def test_import_uses_the_json_fence_that_has_notes_and_skips_an_empty_one(tmp_pa
     assert saved["agent"] == "Grok Build"
 
 
+def test_import_keeps_json_when_trailing_text_contains_a_placeholder(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    files["reply"].write_text(_reply_text([valid_note()]) + "\nSee {engine_id} later.\n", encoding="utf-8")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+    assert saved["agent"] == "Grok Build"
+
+
+def test_import_skips_a_brace_in_prose_before_the_json(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    files["reply"].write_text("Draft {not json}\n" + _reply_text([valid_note()]), encoding="utf-8")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+
+
+def test_import_keeps_json_when_a_later_fence_contains_placeholders(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    files["reply"].write_text(
+        _reply_text([valid_note()]) + "\n```text\n{engine_id} and {driver_1}\n```\n",
+        encoding="utf-8",
+    )
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+    assert saved["notes"][0]["action"] == "remove now"
+
+
 def test_sentence_count_keeps_eg_and_ie_together():
     note = valid_note()
     note["explanation"] = "See e.g. the trend. See i.e. the result."

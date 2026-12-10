@@ -287,15 +287,16 @@ def parse_reply_text(text) -> tuple[dict | None, str | None]:
             continue
         if reply is not None and len(reply["notes"]) > 0:
             return reply, None
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start != -1 and end > start:
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(raw):
+        if character != "{":
+            continue
         try:
-            reply = reply_from_parsed(json.loads(raw[start : end + 1]))
+            parsed, _ = decoder.raw_decode(raw, index)
         except json.JSONDecodeError:
-            reply = None
-        if reply is not None:
-            return reply, None
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("notes"), list) and parsed["notes"]:
+            return parsed, None
     return None, "The reply could not be parsed as JSON."
 
 
