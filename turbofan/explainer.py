@@ -247,28 +247,56 @@ def write_explanations(document: dict, markdown_path, json_path) -> dict:
 
 
 def strip_fences(text: str) -> str:
-    match = re.search(
+    blocks = fenced_blocks(text)
+    if blocks:
+        return blocks[0]
+    return text.strip()
+
+
+def fenced_blocks(text: str) -> list[str]:
+    matches = re.finditer(
         r"```[ \t]*(?:json)?[ \t]*(?:\r?\n)?(.*?)```",
         text,
         flags=re.IGNORECASE | re.DOTALL,
     )
-    if match:
-        return match.group(1).strip()
-    return text.strip()
+    return [match.group(1).strip() for match in matches]
+
+
+def reply_from_parsed(parsed) -> dict | None:
+    if isinstance(parsed, list):
+        return {"notes": parsed, "agent": None, "model": None}
+    if isinstance(parsed, dict) and isinstance(parsed.get("notes"), list):
+        return parsed
+    return None
 
 
 def parse_reply_text(text) -> tuple[dict | None, str | None]:
     if text is None or not str(text).strip():
         return None, "The reply was empty."
+    raw = str(text).strip()
     try:
-        parsed = json.loads(strip_fences(str(text)))
+        reply = reply_from_parsed(json.loads(raw))
     except json.JSONDecodeError:
-        return None, "The reply could not be parsed as JSON."
-    if isinstance(parsed, list):
-        return {"notes": parsed, "agent": None, "model": None}, None
-    if isinstance(parsed, dict) and isinstance(parsed.get("notes"), list):
-        return parsed, None
-    return None, "The reply JSON does not contain a notes list."
+        reply = None
+    if reply is not None:
+        return reply, None
+    for block in fenced_blocks(raw):
+        try:
+            reply = reply_from_parsed(json.loads(block))
+        except json.JSONDecodeError:
+            continue
+        if reply is not None and len(reply["notes"]) > 0:
+            return reply, None
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end > start:
+        try:
+            reply = reply_from_parsed(json.loads(raw[start : end + 1]))
+        except json.JSONDecodeError:
+            reply = None
+        if reply is not None:
+            return reply, None
+    return None, "The reply could not be parsed as JSON."
 
 
 def notes_from_candidates(engines, candidates, safety_margin: float) -> list[dict]:

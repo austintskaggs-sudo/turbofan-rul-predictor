@@ -449,6 +449,73 @@ def test_validator_rejects_a_placeholder_for_a_missing_driver(caplog):
     assert "does not have" in caplog.text
 
 
+def _reply_text(notes):
+    return json.dumps({"agent": "Grok Build", "model": "grok-4", "notes": notes})
+
+
+def test_import_keeps_json_that_is_followed_by_a_text_fence(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    files["reply"].write_text(_reply_text([valid_note()]) + "\n```text\nextra words\n```\n", encoding="utf-8")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+    assert saved["agent"] == "Grok Build"
+
+
+def test_import_skips_a_text_fence_before_the_json_fence(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    fenced = "```text\nnot json\n```\n```json\n" + _reply_text([valid_note()]) + "\n```\n"
+    files["reply"].write_text(fenced, encoding="utf-8")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+
+
+def test_import_keeps_unfenced_json_when_the_explanation_contains_backticks(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    note = valid_note()
+    note["explanation"] = (
+        "Engine {engine_id} is marked {action} ```now```. "
+        "Predicted remaining life is {predicted_rul} cycles and adjusted remaining life "
+        "is {adjusted_rul} cycles after a safety margin of {margin} cycles. "
+        "The largest drifts are {driver_1} at {driver_1_drift}, {driver_2} at "
+        "{driver_2_drift}, and {driver_3} at {driver_3_drift} standard deviations."
+    )
+    files["reply"].write_text(_reply_text([note]), encoding="utf-8")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+    assert "```now```" in saved["notes"][0]["explanation"]
+
+
+def test_import_uses_the_json_fence_that_has_notes_and_skips_an_empty_one(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    fenced = (
+        "```json\n"
+        + _reply_text([valid_note()])
+        + "\n```\n```json\n"
+        + json.dumps({"notes": []})
+        + "\n```\n"
+    )
+    files["reply"].write_text(fenced, encoding="utf-8")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+    assert saved["agent"] == "Grok Build"
+
+
 def test_sentence_count_keeps_eg_and_ie_together():
     note = valid_note()
     note["explanation"] = "See e.g. the trend. See i.e. the result."
