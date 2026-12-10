@@ -3,7 +3,15 @@ import logging
 
 import pytest
 
-from turbofan.explainer import import_reply, resolve_note, run_api, run_template, export_prompt
+from turbofan.explainer import (
+    export_prompt,
+    import_reply,
+    resolve_note,
+    run_api,
+    run_template,
+    strip_fences,
+    template_note,
+)
 
 
 ENGINE = {
@@ -322,3 +330,129 @@ def test_empty_api_response_uses_templates(tmp_path, capsys):
     saved = json.loads(files["json"].read_text(encoding="utf-8"))
     assert saved["notes"][0]["source"] == "template"
     assert files["markdown"].exists()
+
+
+def test_validator_rejects_an_empty_explanation(caplog):
+    caplog.set_level(logging.WARNING)
+    note = valid_note()
+    note["explanation"] = "   "
+
+    result = resolve_note(ENGINE, note, MARGIN)
+
+    assert result["source"] == "template"
+    assert "explanation is empty" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["sensor {engine_id}", "Sensor {predicted_rul}", "SENSOR_{margin}"],
+)
+def test_validator_rejects_the_word_sensor_outside_placeholders(written, caplog):
+    caplog.set_level(logging.WARNING)
+    note = valid_note()
+    note["explanation"] = f"Engine {{engine_id}} is marked {{action}}. Look at {written}."
+
+    result = resolve_note(ENGINE, note, MARGIN)
+
+    assert result["source"] == "template"
+    assert "sensor" in caplog.text.lower()
+
+
+def test_import_reads_a_bom_file(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    payload = json.dumps({"notes": [valid_note()]}).encode("utf-8")
+    files["reply"].write_bytes(b"\xef\xbb\xbf" + payload)
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "llm"
+
+
+def test_import_uses_templates_for_a_binary_file(tmp_path):
+    files = paths(tmp_path)
+    write_report(files["report"])
+    files["reply"].write_bytes(b"\xff\xfe\x00\x80")
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "template"
+    assert files["markdown"].exists()
+
+
+def test_import_uses_templates_when_the_reply_file_is_missing(tmp_path, capsys):
+    files = paths(tmp_path)
+    write_report(files["report"])
+
+    import_reply(files["report"], files["reply"], files["markdown"], files["json"], include_all=False)
+
+    assert "Could not read" in capsys.readouterr().out
+    saved = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert saved["notes"][0]["source"] == "template"
+    assert files["markdown"].exists()
+
+
+def test_strip_fences_finds_a_block_with_text_around_it():
+    body = '{"notes": []}'
+    assert strip_fences(f"See this reply:\n```json\n{body}\n```") == body
+    assert strip_fences(f"```json\n{body}\n```\nThanks") == body
+
+
+def test_strip_fences_accepts_a_space_after_the_backticks():
+    body = '{"notes": []}'
+    assert strip_fences(f"``` json\n{body}\n```") == body
+
+
+def test_strip_fences_accepts_a_one_line_fence():
+    body = '{"notes": []}'
+    assert strip_fences(f"```json {body}```") == body
+    assert json.loads(strip_fences(f"```json {body}```")) == {"notes": []}
+
+
+def test_template_uses_only_drivers_that_exist():
+    engine = {
+        "engine_id": 4,
+        "predicted_rul": 18.0,
+        "adjusted_rul": 4.84,
+        "action": "remove now",
+        "drivers": [{"sensor": "sensor_11", "drift_std": 1.5}],
+    }
+
+    note = template_note(engine, MARGIN)
+
+    assert "none" not in note["explanation"]
+    assert "0.0" not in note["explanation"]
+    assert "sensor_11" in note["explanation"]
+    assert "1.5" in note["explanation"]
+
+
+def test_validator_rejects_a_placeholder_for_a_missing_driver(caplog):
+    caplog.set_level(logging.WARNING)
+    engine = {
+        "engine_id": 4,
+        "predicted_rul": 18.0,
+        "adjusted_rul": 4.84,
+        "action": "remove now",
+        "drivers": [{"sensor": "sensor_11", "drift_std": 1.5}],
+    }
+    note = {
+        "engine_id": 4,
+        "action": "remove now",
+        "explanation": "Engine {engine_id} is marked {action}. The drift is {driver_2_drift}.",
+    }
+
+    result = resolve_note(engine, note, MARGIN)
+
+    assert result["source"] == "template"
+    assert "does not have" in caplog.text
+
+
+def test_sentence_count_keeps_eg_and_ie_together():
+    note = valid_note()
+    note["explanation"] = "See e.g. the trend. See i.e. the result."
+
+    result = resolve_note(ENGINE, note, MARGIN)
+
+    assert result["source"] == "llm"

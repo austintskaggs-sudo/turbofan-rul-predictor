@@ -33,14 +33,20 @@ PLACEHOLDERS = (
 )
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 SENSOR_WRITTEN_PATTERN = re.compile(r"sensor[\s_\-]*\d+", re.IGNORECASE)
-FENCE_PATTERN = re.compile(r"^```(?:json)?\s*\n(.*)\n```\s*$", re.DOTALL | re.IGNORECASE)
-TEMPLATE_EXPLANATION = (
-    "Engine {engine_id} is marked {action}, with predicted remaining life "
-    "{predicted_rul} cycles and adjusted remaining life {adjusted_rul} cycles "
-    "after a safety margin of {margin} cycles. "
-    "The sensor drifts are {driver_1} at {driver_1_drift}, {driver_2} at "
-    "{driver_2_drift}, and {driver_3} at {driver_3_drift} standard deviations."
-)
+
+
+def template_explanation(engine) -> str:
+    opening = (
+        "Engine {engine_id} is marked {action}, with predicted remaining life "
+        "{predicted_rul} cycles and adjusted remaining life {adjusted_rul} cycles "
+        "after a safety margin of {margin} cycles."
+    )
+    pieces = []
+    for index in range(1, min(len(engine["drivers"]), 3) + 1):
+        pieces.append(f"{{driver_{index}}} at {{driver_{index}_drift}}")
+    if not pieces:
+        return opening
+    return opening + " The drifts are " + ", ".join(pieces) + " standard deviations."
 REPLY_SCHEMA = {
     "type": "OBJECT",
     "required": ["notes"],
@@ -49,14 +55,7 @@ REPLY_SCHEMA = {
             "type": "ARRAY",
             "items": {
                 "type": "OBJECT",
-                "required": [
-                    "engine_id",
-                    "action",
-                    "predicted_rul",
-                    "adjusted_rul",
-                    "drivers",
-                    "explanation",
-                ],
+                "required": ["engine_id", "action", "explanation"],
                 "properties": {
                     "engine_id": {"type": "INTEGER"},
                     "action": {"type": "STRING"},
@@ -96,13 +95,16 @@ def round_1(number) -> str:
 
 
 def sentence_count(text: str) -> int:
-    return len([piece for piece in re.split(r"[.!?]+", text.strip()) if piece.strip()])
+    protected = re.sub(
+        r"\b(?:e\.g\.|i\.e\.)",
+        lambda match: match.group(0).replace(".", "\0"),
+        text,
+        flags=re.IGNORECASE,
+    )
+    return len([piece for piece in re.split(r"[.!?]+", protected.strip()) if piece.strip()])
 
 
 def placeholder_values(engine, safety_margin: float) -> dict[str, str]:
-    drivers = list(engine["drivers"][:3])
-    while len(drivers) < 3:
-        drivers.append({"sensor": "none", "drift_std": 0.0})
     values = {
         "engine_id": str(engine["engine_id"]),
         "action": str(engine["action"]),
@@ -110,7 +112,7 @@ def placeholder_values(engine, safety_margin: float) -> dict[str, str]:
         "adjusted_rul": round_1(engine["adjusted_rul"]),
         "margin": round_1(safety_margin),
     }
-    for index, driver in enumerate(drivers, start=1):
+    for index, driver in enumerate(engine["drivers"][:3], start=1):
         values[f"driver_{index}"] = str(driver["sensor"])
         values[f"driver_{index}_drift"] = round_1(driver["drift_std"])
     return values
@@ -141,16 +143,27 @@ def validate_note(engine, note) -> str | None:
     explanation = note.get("explanation")
     if not isinstance(explanation, str):
         return "note is missing an explanation"
+    if not explanation.strip():
+        return "explanation is empty"
     names = PLACEHOLDER_PATTERN.findall(explanation)
     unknown = [name for name in names if name not in PLACEHOLDERS]
     if unknown:
         return f"unknown placeholder {{{unknown[0]}}}"
+    driver_count = len(engine["drivers"])
+    for name in names:
+        match = re.fullmatch(r"driver_([123])(?:_drift)?", name)
+        if match and int(match.group(1)) > driver_count:
+            return "uses a driver this engine does not have"
     without_placeholders = PLACEHOLDER_PATTERN.sub(" ", explanation)
     sensor = SENSOR_WRITTEN_PATTERN.search(without_placeholders)
     if sensor:
         return f"explanation names a sensor directly: {sensor.group(0)}"
+    if re.search(r"sensor", without_placeholders, re.IGNORECASE):
+        return "explanation contains the word sensor"
     if re.search(r"\d", without_placeholders):
         return "explanation contains a digit"
+    if "{" in without_placeholders or "}" in without_placeholders:
+        return "explanation has a leftover brace"
     if sentence_count(explanation) > 3:
         return "explanation has more than 3 sentences"
     return None
@@ -170,7 +183,7 @@ def publish(engine, explanation: str, source: str, safety_margin: float) -> dict
 
 
 def template_note(engine, safety_margin: float) -> dict:
-    filled = fill_placeholders(TEMPLATE_EXPLANATION, engine, safety_margin)
+    filled = fill_placeholders(template_explanation(engine), engine, safety_margin)
     return publish(engine, finish_explanation(filled, "template"), "template", safety_margin)
 
 
@@ -234,11 +247,14 @@ def write_explanations(document: dict, markdown_path, json_path) -> dict:
 
 
 def strip_fences(text: str) -> str:
-    stripped = text.strip()
-    match = FENCE_PATTERN.match(stripped)
+    match = re.search(
+        r"```[ \t]*(?:json)?[ \t]*(?:\r?\n)?(.*?)```",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
     if match:
         return match.group(1).strip()
-    return stripped
+    return text.strip()
 
 
 def parse_reply_text(text) -> tuple[dict | None, str | None]:
@@ -270,7 +286,10 @@ def notes_from_candidates(engines, candidates, safety_margin: float) -> list[dic
         if engine_id not in selected_ids:
             logger.warning("Extra engine %s is not in this report", engine_id)
             continue
-        by_id.setdefault(engine_id, note)
+        if engine_id in by_id:
+            logger.warning("Two notes have the same engine_id %s", engine_id)
+            continue
+        by_id[engine_id] = note
     notes = []
     for engine in engines:
         candidate = by_id.get(int(engine["engine_id"]))
@@ -316,7 +335,7 @@ def run_template(report_path, markdown_path, json_path, include_all: bool = Fals
     margin = float(report["validation_rmse"])
     notes = []
     for engine in selected:
-        candidate = {"action": engine["action"], "explanation": TEMPLATE_EXPLANATION}
+        candidate = {"action": engine["action"], "explanation": template_explanation(engine)}
         reason = validate_note(engine, candidate)
         if reason is not None:
             logger.warning("Rejected note for engine %s: %s", engine["engine_id"], reason)
@@ -358,9 +377,6 @@ def build_prompt(report: dict, include_all: bool, for_api: bool = False) -> str:
             {
                 "engine_id": 0,
                 "action": "remove now",
-                "predicted_rul": 0.0,
-                "adjusted_rul": 0.0,
-                "drivers": [{"sensor": "filled by the program", "drift_std": 0.0}],
                 "explanation": (
                     "Engine {engine_id} is marked {action}. "
                     "Predicted remaining life is {predicted_rul} cycles and adjusted "
@@ -408,7 +424,16 @@ def export_prompt(report_path, prompt_path, include_all: bool = False) -> Path:
 
 def import_reply(report_path, reply_path, markdown_path, json_path, include_all: bool = False) -> dict:
     report = load_report(report_path)
-    text = Path(reply_path).read_text(encoding="utf-8")
+    reply_path = Path(reply_path)
+    try:
+        text = reply_path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        print(f"Could not read {reply_path}. Using template notes for every engine.")
+        selected = select_engines(report["engines"], include_all)
+        margin = float(report["validation_rmse"])
+        notes = [template_note(engine, margin) for engine in selected]
+        document = document_for(report, notes, "import", None, None)
+        return write_explanations(document, markdown_path, json_path)
     document = explanations_from_text(report, text, include_all, "import")
     return write_explanations(document, markdown_path, json_path)
 
