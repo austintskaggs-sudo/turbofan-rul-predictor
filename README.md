@@ -65,6 +65,28 @@ An adjusted life of 20 cycles or less is "remove now", 50 cycles or less is "sch
 
 For each engine it also lists the three sensors in the last 30 cycles that sit farthest from a healthy baseline. That baseline is the mean of the first 30 cycles of each training engine, after the training-set scaler, and the drift is reported in standard deviations. The command writes `results/advisor_report.json` and `results/engine_predictions.csv`, then prints how many engines fall into each action and the five largest late predictions.
 
+## LLM explainer
+
+The recommended path does not call an API. Export a prompt, let a coding agent write the reply, then import it.
+
+```powershell
+python -m turbofan.explainer --mode export
+```
+
+Open `results/llm_prompt.md` in Antigravity, Grok Build, Claude Code, or a chat app. Ask it to write `results/llm_reply.json` using only the values in that file.
+
+```powershell
+python -m turbofan.explainer --mode import
+```
+
+That writes `results/advisor_explanations.md` and `results/advisor_explanations.json`. By default the notes cover engines marked "remove now" or "schedule removal", plus a short fleet summary. Add `--all` to include every engine. `--mode none` skips the language model and fills the same files from a template.
+
+The model does not type remaining-life numbers or sensor names. Its explanation uses placeholders such as `{engine_id}`, `{action}`, `{predicted_rul}`, `{adjusted_rul}`, `{margin}`, `{driver_1}`, and `{driver_1_drift}` through `{driver_3_drift}`. The program fills those in and rounds them to one decimal, then adds the line that the thresholds are example values. The prompt leaves out true remaining life and the raw error, since a planner at decision time would not have them.
+
+`--mode api` is optional. It calls Gemini through the `google-genai` package, reads the key from `GEMINI_API_KEY`, and uses `gemini-4-neon` unless you pass `--model`. A run costs a small amount. The key stays in the environment and is not written to disk or into the log. The API prompt does not tell the model to write a file; it returns the JSON directly.
+
+Every note goes through a validator before it is saved. The validator rejects an action that differs from the advisor, an unknown placeholder, any digit in the raw explanation, a sensor name typed in any spelling or spacing, and more than three sentences. One bad note is replaced by the template and the reason is logged, and the other notes are kept. If the whole reply cannot be parsed, or the API response is empty, every note falls back to the template and the output files are still written. Each saved note says whether the wording came from the language model or the template.
+
 ## Results
 
 | Model | Test RMSE (cycles) | NASA score | Where it ran |
@@ -81,4 +103,4 @@ The LSTM has lower average error because it reads the 30-cycle sensor history in
 pytest
 ```
 
-The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data. The advisor tests check the action thresholds, the safety margin, the sensor-driver ranking, and the report fields.
+The preprocessing tests use small synthetic engines. The LSTM test trains for one epoch on six FD001 engines on the CPU. The Transformer test checks the output shape and trains for one epoch on tiny data. The advisor tests check the action thresholds, the safety margin, the sensor-driver ranking, and the report fields. The explainer tests use a template and a mocked Gemini client, and they never call the network.
